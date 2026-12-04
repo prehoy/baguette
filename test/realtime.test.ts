@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { RedisClient } from "bun";
 import { connect } from "../src/client";
-import { createApp, defineTopic, publish, websocket } from "../src/index";
+import { createApp, defineTopic, memoryStore, publish, websocket } from "../src/index";
 import { _closeHubs, type TopicSocketOptions } from "../src/realtime";
 
 const FIX = `${import.meta.dir}/fixtures/api`;
@@ -10,6 +10,7 @@ const COOKIE = { cookie: "session=ok" };
 
 defineTopic("org/:orgId/chats", { authorize: (_user, { orgId }) => orgId === "o1" });
 defineTopic("open/:x", { authorize: () => true });
+defineTopic("slow/:x", { authorize: () => Bun.sleep(100).then(() => true) }); // widens the reconnect-to-ack gap
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(() => {
@@ -23,6 +24,7 @@ async function start(ws: TopicSocketOptions = {}) {
     routesDir: FIX,
     auth: (c) => (c.req.header("cookie") === "session=ok" ? { id: "u1" } : null),
     ws: { auth: true, ...ws },
+    rateLimitStore: memoryStore(), // fresh counters per app
     logRequests: false,
     docs: false,
   });
@@ -98,6 +100,16 @@ test("ticket auth: auth-only issue, single use, expires", async () => {
   expect((await app.request(`/api/ws?ticket=${late}`)).status).toBe(401); // expired
 });
 
+test("ticket endpoint is rate limited per user", async () => {
+  const { app } = await start({ ticketRateLimit: { limit: 2, window: "1m" } });
+  const post = () => app.request("/api/ws/ticket", { method: "POST", headers: COOKIE });
+  expect((await post()).status).toBe(200);
+  expect((await post()).status).toBe(200);
+  const third = await post();
+  expect(third.status).toBe(429);
+  expect(third.headers.get("retry-after")).toBeTruthy();
+});
+
 test("authorize: refused and unknown topics get forbidden, no messages leak", async () => {
   const { url } = await start();
   const s = await sock(url, COOKIE);
@@ -160,6 +172,41 @@ test("client: reconnects after silence, re-subscribes and resyncs", async () => 
   got.length = 0;
   for (let i = 0; i < 100 && got.length === 0; i++) await (publish("open/c", "again"), Bun.sleep(20));
   expect(got[0]).toBe("again"); // re-subscribed on the new socket
+  conn.close();
+});
+
+test("client: resync waits for the re-sub ack, so a publish in the gap is covered", async () => {
+  const { http, url } = await start();
+  let tickets = 0;
+  let gapPublishedAt = 0;
+  const conn = connect(url, {
+    deadAfterMs: 300,
+    ticket: async () => {
+      const t = await ticketFor(http);
+      // On the reconnect: publish while the server is still authorizing the re-sub (100 ms).
+      if (++tickets === 2) setTimeout(() => ((gapPublishedAt = Date.now()), publish("slow/g", "gap")), 40);
+      return t;
+    },
+  });
+  let resyncAt = 0;
+  conn.onResync(() => (resyncAt ||= Date.now()));
+  const got: unknown[] = [];
+  conn.subscribe("slow/g", (d) => got.push(d));
+
+  for (let i = 0; i < 300 && !resyncAt; i++) await Bun.sleep(10);
+  expect(gapPublishedAt).toBeGreaterThan(0);
+  expect(resyncAt).toBeGreaterThanOrEqual(gapPublishedAt); // the refetch sees the gap message
+  expect(got).toEqual([]); // it was published before the server held the subscription
+  conn.close();
+});
+
+test("client: onError reports refused subscriptions", async () => {
+  const { http, url } = await start();
+  const errors: [string | undefined, string][] = [];
+  const conn = connect(url, { ticket: () => ticketFor(http), onError: (t, code) => errors.push([t, code]) });
+  conn.subscribe("org/o2/chats", () => {});
+  for (let i = 0; i < 200 && errors.length === 0; i++) await Bun.sleep(10);
+  expect(errors).toEqual([["org/o2/chats", "forbidden"]]);
   conn.close();
 });
 

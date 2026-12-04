@@ -5,7 +5,7 @@ import type { WSContext } from "hono/ws";
 import type { AuthResolver, BaguetteUser } from "./defineRoute";
 import logger from "./logger";
 import processError from "./processError";
-import { defaultStore, parseWindow, type RateLimitStore } from "./rateLimit";
+import { defaultStore, parseWindow, rateLimit, type RateLimitStore } from "./rateLimit";
 import { upgradeWebSocket } from "./websocket";
 
 /*
@@ -168,6 +168,8 @@ export interface TopicSocketOptions {
   pingMs?: number;
   /** Ticket lifetime (default 30000 ms). */
   ticketTtlMs?: number;
+  /** Rate limit on `POST <path>/ticket`, per user (default 30 per minute). */
+  ticketRateLimit?: { limit: number; window: number | string };
 }
 
 /**
@@ -184,13 +186,27 @@ export async function mountTopicSocket(
   const tickets = hub.pub ? redisTickets(hub.pub) : memoryTickets();
   const ticketTtlMs = o.ticketTtlMs ?? 30_000;
 
-  app.post(`${o.path}/ticket`, async (c) => {
-    const user = await o.auth(c);
-    if (!user) return c.json({ error: "Unauthorized" }, 401);
-    const ticket = crypto.randomUUID();
-    await tickets.put(ticket, JSON.stringify(user), ticketTtlMs);
-    return c.json({ ticket });
-  });
+  app.post(
+    `${o.path}/ticket`,
+    async (c, next) => {
+      const user = await o.auth(c);
+      if (!user) return c.json({ error: "Unauthorized" }, 401);
+      c.set("user", user);
+      await next();
+    },
+    rateLimit(
+      {
+        ...(o.ticketRateLimit ?? { limit: 30, window: "1m" }),
+        key: (c) => `ws:ticket:${Bun.hash(JSON.stringify(c.get("user"))).toString(36)}`,
+      },
+      o.rateLimitStore,
+    ),
+    async (c) => {
+      const ticket = crypto.randomUUID();
+      await tickets.put(ticket, JSON.stringify(c.get("user")), ticketTtlMs);
+      return c.json({ ticket });
+    },
+  );
 
   app.get(
     o.path,

@@ -6,6 +6,8 @@ export interface ConnectOptions {
   ticket?: () => Promise<string>;
   /** No frame for this long means the socket is dead: drop it and reconnect (default 30000 ms). */
   deadAfterMs?: number;
+  /** A server error frame: a refused/unknown topic (`forbidden`), `rate_limited`, `too_many_topics`, … */
+  onError?: (topic: string | undefined, code: string) => void;
 }
 
 export interface Connection {
@@ -28,6 +30,14 @@ export function connect(url: string, opts: ConnectOptions = {}): Connection {
   let closed = false;
   let everOpened = false;
   let attempt = 0;
+  let resyncDue = false; // set on reconnect, fired once every re-sub is acked
+  const pending = new Set<string>(); // re-subs sent on this socket, not yet acked
+  const settle = (topic: string | undefined) => {
+    if (topic) pending.delete(topic);
+    if (!resyncDue || pending.size > 0) return;
+    resyncDue = false;
+    for (const cb of resync) cb();
+  };
   let silence: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
@@ -66,15 +76,20 @@ export function connect(url: string, opts: ConnectOptions = {}): Connection {
     s.onopen = () => {
       attempt = 0;
       arm();
-      for (const topic of handlers.keys()) send({ op: "sub", topic });
-      // shortcut: resync fires before the server acks the re-subs, so a publish in that
-      // window can be missed; wait for the `subscribed` acks if that ever matters.
-      if (everOpened) for (const cb of resync) cb();
+      pending.clear();
+      for (const topic of handlers.keys()) {
+        pending.add(topic);
+        send({ op: "sub", topic });
+      }
+      // Resync only once the server holds every subscription again, so anything
+      // published from here on is either delivered or covered by the refetch.
+      if (everOpened) resyncDue = true;
       everOpened = true;
+      settle(undefined);
     };
     s.onmessage = (e) => {
       arm();
-      let m: { op?: string; topic?: string; data?: unknown };
+      let m: { op?: string; topic?: string; data?: unknown; code?: unknown };
       try {
         m = JSON.parse(String(e.data));
       } catch {
@@ -82,6 +97,11 @@ export function connect(url: string, opts: ConnectOptions = {}): Connection {
       }
       if (m.op === "ping") send({ op: "pong" });
       else if (m.op === "msg" && m.topic) for (const cb of handlers.get(m.topic) ?? []) cb(m.data);
+      else if (m.op === "subscribed") settle(m.topic);
+      else if (m.op === "error") {
+        opts.onError?.(m.topic, String(m.code));
+        settle(m.topic);
+      }
     };
     s.onclose = drop; // an error is always followed by close
   }
@@ -100,6 +120,7 @@ export function connect(url: string, opts: ConnectOptions = {}): Connection {
         if (!set.delete(onMessage) || set.size > 0 || handlers.get(topic) !== set) return;
         handlers.delete(topic);
         send({ op: "unsub", topic });
+        settle(topic);
       };
     },
     onResync(cb) {

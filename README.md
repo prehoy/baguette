@@ -100,7 +100,7 @@ serve({ auth, ws: { auth: true, redis: tEnv.REDIS_URL } }); // redis: fan-out ac
   counts) is closed with 4000.
 - **Limits.** `maxTopics` (100 per socket), `maxMessageBytes` (4096; larger closes with
   1009), `subRateLimit` (60 `sub`s per minute per socket, through the rate-limit store).
-  Also `pingMs` and `ticketTtlMs`.
+  `ticketRateLimit` (30 tickets per minute per user). Also `pingMs` and `ticketTtlMs`.
 
 Browser client (no Bun imports):
 
@@ -115,7 +115,9 @@ rt.onResync(() => refetch()); // after every reconnect: anything sent during the
 ```
 
 It reconnects with capped backoff (0.5 s to 30 s), re-subscribes every topic, answers
-pings, and treats 30 s of silence as a dead socket.
+pings, and treats 30 s of silence as a dead socket. `onResync` fires only after every
+re-subscription is acked, so a refetch then covers everything missed. Pass
+`onError: (topic, code) => …` to hear about refused subscriptions.
 
 ## Deploy
 
