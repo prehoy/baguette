@@ -28,3 +28,5 @@ export { default as routeError } from "./routeError";
 export { default as routeHandler } from "./routeHandler";
 export { default as pubSubManager } from "./pubSubManager";
 export { upgradeWebSocket, websocket, pubSubWebSocket } from "./websocket";
+export { publish, defineTopic } from "./realtime";
+export type { TopicOptions, TopicParams, TopicSocketOptions } from "./realtime";

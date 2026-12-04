@@ -16,8 +16,10 @@ class PubSubManager {
     channel: string;
   }) => this.connections.push(c);
 
+  // Hono builds a new WSContext per event, so match on the underlying socket.
   removeConnection = (connection: WSContext<ServerWebSocket>) => {
-    this.connections = this.connections.filter((c) => c.connection !== connection);
+    const raw = connection.raw ?? connection;
+    this.connections = this.connections.filter((c) => (c.connection.raw ?? c.connection) !== raw);
   };
 
   send = ({

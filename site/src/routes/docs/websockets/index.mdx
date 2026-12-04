@@ -32,6 +32,18 @@ Clients connect to `wss://your-host/api/ws/org_42/notifications` and receive eve
 serve({ ws: { path: "/realtime/:room/:channel" } });
 ```
 
+## Authenticated topics (0.6.0)
+
+`ws: { auth: true }` mounts an authenticated topic socket at `/api/ws`: the app's `auth` resolver runs on the upgrade (or the client brings a single-use `?ticket=` from `POST /api/ws/ticket`), topics are guarded by `defineTopic(pattern, { authorize })`, and `publish(topic, data)` reaches every authorized subscriber, across replicas with `ws: { redis: url }`. The browser helper is `connect()` from `@prehoy/baguette/client`. Protocol, limits and heartbeat are in the [README](https://github.com/prehoy/baguette#real-time-topics).
+
+```ts
+import { defineTopic, publish, serve } from "@prehoy/baguette";
+
+defineTopic("org/:orgId/chats", { authorize: (user, { orgId }) => user.orgId === orgId });
+serve({ auth, ws: { auth: true, redis: tEnv.REDIS_URL } });
+await publish("org/42/chats", { kind: "chat", chatId: "c1" });
+```
+
 ## Custom WebSocket routes
 
 For your own protocol — custom `onMessage`, auth on connect, per-socket state — use `upgradeWebSocket` on any route and mount it via `onApp`. Set `ws: { pubsub: false }` to wire the socket handler without the built-in pub/sub endpoint:
