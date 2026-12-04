@@ -9,6 +9,7 @@ import { secureHeaders } from "hono/secure-headers";
 import type { AuthResolver } from "./defineRoute";
 import { loadRoutes } from "./loadRoutes";
 import type { RateLimitStore } from "./rateLimit";
+import type { TopicSocketOptions } from "./realtime";
 import { validateEnv } from "./env";
 import logger from "./logger";
 
@@ -39,8 +40,10 @@ export interface AppOptions {
    * `true` mounts the built-in room/channel pub/sub at /api/ws/:room/:channel.
    * `{ path }` customizes it; `{ pubsub: false }` wires the ws handler only, for
    * custom `upgradeWebSocket` routes you mount via `onApp`.
+   * `{ auth: true }` adds the authenticated topic socket at `<basePath>/ws`
+   * (+ `POST <basePath>/ws/ticket`); see `defineTopic` / `publish`.
    */
-  ws?: boolean | { path?: string; pubsub?: boolean };
+  ws?: boolean | ({ path?: string; pubsub?: boolean; auth?: boolean } & TopicSocketOptions);
   /**
    * Mount the email preview endpoint (off by default). `true` serves the
    * `emails/` dir at /api/emails (list) + /api/emails/:name (rendered HTML).
@@ -146,6 +149,14 @@ export async function createApp(opts: AppOptions = {}): Promise<OpenAPIHono> {
     const wsPath = (typeof opts.ws === "object" && opts.ws.path) || "/api/ws/:room/:channel";
     app.get(wsPath, pubSubWebSocket());
     logger.info({ message: `WebSocket pub/sub mounted at ${wsPath}` });
+  }
+
+  if (typeof opts.ws === "object" && opts.ws.auth) {
+    if (!opts.auth) throw new Error("ws: { auth: true } needs an auth resolver (serve({ auth }))");
+    const { mountTopicSocket } = await import("./realtime");
+    const topicsPath = `${basePath}/ws`;
+    await mountTopicSocket(app, { ...opts.ws, path: topicsPath, auth: opts.auth, rateLimitStore: opts.rateLimitStore });
+    logger.info({ message: `WebSocket topics mounted at ${topicsPath}` });
   }
 
   if (opts.emails) {

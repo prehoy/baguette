@@ -11,6 +11,11 @@ codebase boring, one-way, and typed.
 - **Protect routes declaratively.** Use `auth: true` on the `defineRoute` (+ a resolver in `serve({ auth })`), never a hand-called `requireAuth(c)` inside the handler — one forgotten call is an IDOR/tenant leak.
 - **No `app.all` / raw handlers** except a genuinely schema-less endpoint (e.g. a third-party webhook that must accept any payload). Those are lint-flagged; justify with a comment.
 
+## Real-time
+- **Push with `publish(topic, data)`, guard with `defineTopic(pattern, { authorize })`.** Enable `ws: { auth: true }` (+ `redis` with more than one replica). Keep every topic definition in one module.
+- **Send what changed, not the data** (`{ kind, id, reason }`); clients refetch through the normal routes, so authorization lives in one place.
+- **Clients use `@prehoy/baguette/client`** and refetch in `onResync`. No hand-rolled reconnect loops, no tokens in the socket URL (use the ticket).
+
 ## Banned patterns
 - `as never`, `as any` in app code. If you need one, the framework is missing a type — fix it there, not here. (Framework internals may cast at the boundary, with a comment.)
 - `c.req.json<T>()` / manual body reads. Use the `body` schema.
