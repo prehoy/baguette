@@ -24,7 +24,7 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "baguette": "./dist/cli.js"
+    "baguette": "dist/cli.js"
   },
   "files": [
     "dist",
